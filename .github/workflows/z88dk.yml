@@ -65,6 +65,16 @@ jobs:
         with:
           version: ${{ env.EMSDK_VERSION }}
 
+      # z80asm's generated parser takes ~1 h and >16 GB to compile under Emscripten: keep it
+      - name: Cache z80asm parser object (WebAssembly)
+        uses: actions/cache@v5
+        with:
+          path: wasm/src/z80asm/src/c/parse1.o
+          key: z80asm-parse1-wasm-${{ env.Z88DK_VERSION }}-emsdk-${{ env.EMSDK_VERSION }}-O0
+
+      - name: Make the cached object newer than its sources
+        run: test -f wasm/src/z80asm/src/c/parse1.o && touch wasm/src/z80asm/src/c/parse1.o || true
+
       - name: WebAssembly tools
         run: bash ci/run.sh "wasm build" bash ci/z88dk-build.sh wasm
 
