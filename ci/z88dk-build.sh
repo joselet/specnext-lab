@@ -22,9 +22,10 @@ wasm)
   for pair in appmake:z88dk-appmake copt:z88dk-copt ucpp:z88dk-ucpp sccz80:sccz80 \
               z80asm:z88dk-z80asm zpragma:z88dk-zpragma; do
     d=${pair%%:*}; t=${pair##*:}
-    emmake make -C "src/$d" -j"$(nproc)" CC=emcc CXX=em++ "$t"
+    echo "=== $(date +%T) building $t in src/$d"; free -m | head -2
+    emmake make -C "src/$d" -j2 CC=emcc CXX=em++ "$t"
   done
-  emmake make -C src/zcc -j"$(nproc)" CC=emcc CXX=em++ zcc.o
+  emmake make -C src/zcc -j2 CC=emcc CXX=em++ zcc.o
   emmake make -C src/copt -j"$(nproc)" CC=emcc CXX=em++ regex/regcomp.o regex/regerror.o regex/regexec.o regex/regfree.o || true
   emmake make -C src/common -j"$(nproc)" CC=emcc CXX=em++ dirname.o option.o || true
   # zcc linked with our system()
