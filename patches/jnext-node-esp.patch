@@ -1,0 +1,149 @@
+diff -ruN orig/CMakeLists.txt mod/CMakeLists.txt
+--- a/CMakeLists.txt	2026-12-11 09:58:24.730270800 +0100
++++ b/CMakeLists.txt	2026-12-11 10:00:12.987782300 +0100
+@@ -517,6 +517,11 @@
+ # reach.
+ if(EMSCRIPTEN)
+     target_link_options(jnext PRIVATE -sNODERAWFS=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1)
++    # specnext-lab: the ESP-01's host sockets (a worker thread with Node's net/dgram/dns).
++    target_link_options(jnext PRIVATE
++        "SHELL:--pre-js ${CMAKE_SOURCE_DIR}/src/esp01/src/esp_socket_node.js")
++    set_property(TARGET jnext APPEND PROPERTY LINK_DEPENDS
++        ${CMAKE_SOURCE_DIR}/src/esp01/src/esp_socket_node.js)
+ endif()
+ 
+ # GH #308 -- stack-frame gate. No production function may need a frame over
+diff -ruN orig/src/core/cli_options.h mod/src/core/cli_options.h
+--- a/src/core/cli_options.h	2026-12-11 09:58:21.894820400 +0100
++++ b/src/core/cli_options.h	2026-12-11 09:59:42.844341000 +0100
+@@ -1291,10 +1291,9 @@
+     case OptId::Nextpi: case OptId::NextpiDir: case OptId::NextpiRelease:
+     case OptId::NextpiQemu: case OptId::NextpiAudio: case OptId::NextpiQemuArgs:
+         return "not available in the browser build (NextPi needs a QEMU process)";
+-    case OptId::Esp: case OptId::EspAllow: case OptId::EspListenAddress:
+-    case OptId::EspDelayedDisassociateFrames: case OptId::EspDelayedAssociateFrames:
+-    case OptId::EspIpAddress: case OptId::EspIpAddressAfter:
+-        return "not available in the browser build (the ESP-01 needs host sockets)";
++    // specnext-lab: the ESP-01 options are ACCEPTED. The node build serves them
++    // with real host sockets (src/esp01/src/esp_socket_node.cpp); this fork does
++    // not ship a browser build.
+     case OptId::Record:
+         return "not available in the browser build (video recording needs an ffmpeg process)";
+     case OptId::DzrpPort: case OptId::GdbPort: case OptId::ZrcpPort:
+diff -ruN orig/src/core/emulator.cpp mod/src/core/emulator.cpp
+--- a/src/core/emulator.cpp	2026-12-11 09:58:22.297009100 +0100
++++ b/src/core/emulator.cpp	2026-12-11 09:59:48.630636900 +0100
+@@ -10536,7 +10536,13 @@
+                                      : config_.esp_ip_address;
+     if (!config_.esp_ip_address.empty())
+         esp_device_->set_station_ip(config_.esp_ip_address);
++#ifndef __EMSCRIPTEN__
+     esp_device_->start();
++#else
++    // specnext-lab: no threads in the WebAssembly build. Not started, ThreadedEsp
++    // runs inline: receive() feeds the engine directly and poll(), called once
++    // per frame by the adapter, drives the transport (esp_threaded.cpp).
++#endif
+ 
+     uart_.attach_device(0, esp_adapter_.get());   // UART 0 is the ESP (zxnext.vhd:1611)
+ 
+diff -ruN orig/src/esp01/CMakeLists.txt mod/src/esp01/CMakeLists.txt
+--- a/src/esp01/CMakeLists.txt	2026-12-11 09:58:23.944427500 +0100
++++ b/src/esp01/CMakeLists.txt	2026-12-11 09:59:49.373275500 +0100
+@@ -24,6 +24,7 @@
+     src/esp_sntp.cpp
+     src/esp_socket_posix.cpp
+     src/esp_socket_win.cpp
++    src/esp_socket_node.cpp
+     src/esp_address_policy.cpp
+     src/esp_at.cpp
+     src/esp_threaded.cpp
+diff -ruN orig/src/esp01/include/esp01/esp_socket_platform.h mod/src/esp01/include/esp01/esp_socket_platform.h
+--- a/src/esp01/include/esp01/esp_socket_platform.h	2026-12-11 09:58:24.336043900 +0100
++++ b/src/esp01/include/esp01/esp_socket_platform.h	2026-12-11 09:59:53.918116400 +0100
+@@ -193,5 +193,14 @@
+ /// the POSIX twin.
+ void start_detached(std::function<void()> body);
+ 
++#ifdef __EMSCRIPTEN__
++/// specnext-lab, node build only (esp_socket_node.cpp): send one datagram to
++/// `ip`:`port` and wait up to `timeout_ms` for the first reply. Used by SNTP,
++/// whose blocking BSD-socket exchange has no host sockets under Emscripten.
++bool udp_exchange(const IpAddress& ip, std::uint16_t port, const std::uint8_t* req, std::size_t req_len,
++                  std::uint8_t* resp, std::size_t cap, std::size_t& got, unsigned timeout_ms,
++                  std::string& err);
++#endif
++
+ }  // namespace net
+ }  // namespace esp
+diff -ruN orig/src/esp01/src/esp_ping.cpp mod/src/esp01/src/esp_ping.cpp
+--- a/src/esp01/src/esp_ping.cpp	2026-12-11 09:58:23.116950700 +0100
++++ b/src/esp01/src/esp_ping.cpp	2026-12-11 10:00:07.755120900 +0100
+@@ -70,6 +70,12 @@
+ /// Send one echo to `addr` and wait for its reply. Returns true and fills `ms`
+ /// on success; on failure sets `err`.
+ bool icmp_echo(const IpAddress& addr, unsigned timeout_s, unsigned& ms, std::string& err) {
++#ifdef __EMSCRIPTEN__
++    // specnext-lab: Node has no ICMP sockets; AT+PING answers ERROR in the node build.
++    (void)addr; (void)timeout_s; (void)ms;
++    err = "ping is not available in the node build";
++    return false;
++#endif
+     // AN UNPRIVILEGED ICMP SOCKET. `SOCK_RAW` would need CAP_NET_RAW; this is
+     // the same socket type `ping(8)` itself uses on a modern Linux, permitted
+     // by `net.ipv4.ping_group_range`. EACCES/EPERM here is the honest "this
+diff -ruN orig/src/esp01/src/esp_sntp.cpp mod/src/esp01/src/esp_sntp.cpp
+--- a/src/esp01/src/esp_sntp.cpp	2026-12-11 09:58:23.518104500 +0100
++++ b/src/esp01/src/esp_sntp.cpp	2026-12-11 10:00:01.821857600 +0100
+@@ -60,6 +60,33 @@
+ /// need is a big-endian 32-bit second count. Pulling in a library for that
+ /// would be the larger change, not the smaller one.
+ bool sntp_query(const IpAddress& addr, unsigned timeout_s, std::int64_t& out, std::string& err) {
++#ifdef __EMSCRIPTEN__
++    // specnext-lab: the node build has no BSD sockets; the exchange goes through
++    // the worker-backed host sockets (esp_socket_node.cpp).
++    {
++        std::uint8_t req[NTP_PACKET_BYTES] = {};
++        req[0] = 0x1B;
++        std::uint8_t rep[NTP_PACKET_BYTES] = {};
++        std::size_t  got = 0;
++        if (!net::udp_exchange(addr, NTP_PORT, req, sizeof req, rep, sizeof rep, got,
++                               (timeout_s ? timeout_s : 1u) * 1000u, err))
++            return false;
++        if (got < NTP_PACKET_BYTES) {
++            err = "no SNTP reply before the timeout";
++            return false;
++        }
++        const std::uint32_t secs =
++            (static_cast<std::uint32_t>(rep[NTP_TRANSMIT_OFFSET + 0]) << 24) |
++            (static_cast<std::uint32_t>(rep[NTP_TRANSMIT_OFFSET + 1]) << 16) |
++            (static_cast<std::uint32_t>(rep[NTP_TRANSMIT_OFFSET + 2]) << 8) |
++            (static_cast<std::uint32_t>(rep[NTP_TRANSMIT_OFFSET + 3]));
++        if (!ntp_to_unix(secs, out)) {
++            err = "the SNTP reply carried no usable timestamp";
++            return false;
++        }
++        return true;
++    }
++#endif
+     const SocketFd fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+     if (fd == kBadSocket) {
+         err = "could not open a UDP socket";
+diff -ruN orig/src/esp01/src/esp_socket_posix.cpp mod/src/esp01/src/esp_socket_posix.cpp
+--- a/src/esp01/src/esp_socket_posix.cpp	2026-12-11 09:58:22.715082400 +0100
++++ b/src/esp01/src/esp_socket_posix.cpp	2026-12-11 09:59:49.193578900 +0100
+@@ -19,7 +19,7 @@
+ // No third-party dependency is added: BSD sockets are an OS component, the
+ // same way WinHTTP and BCrypt are on the Windows side. There is deliberately
+ // no TLS here — no ZX Next software found in the GH #25 survey uses SSL.
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)   // specnext-lab: the node build uses esp_socket_node.cpp
+ 
+ #include "esp01/esp_socket_platform.h"
+ 
+@@ -457,4 +457,4 @@
+ }  // namespace net
+ }  // namespace esp
+ 
+-#endif  // !_WIN32
++#endif  // !_WIN32 && !__EMSCRIPTEN__
