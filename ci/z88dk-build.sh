@@ -66,6 +66,9 @@ package)
   ROOT=$(dirname "$(find "$W/win" -maxdepth 3 -type d -name lib -path '*/lib' | head -1)")
   cp -r "$ROOT/lib" "$P/lib"
   cp -r "$ROOT/include" "$P/include"
+  # the Windows distribution's configs spell paths with backslashes
+  sed -i 's#\\#/#g' "$P"/lib/config/*.cfg
+  grep -h "^INCLUDE\|isystem" "$P/lib/config/zxn.cfg" | head -3 || true
   cp "$W"/native/LICENSE* "$P/" 2>/dev/null || true
   du -sh "$P" "$P"/*
   ;;
@@ -75,9 +78,9 @@ check)
   cd "$W"
   rm -rf t1 t2 tmp; mkdir -p t1 t2 tmp
   cp tests/hola.c t1/; cp tests/hola.c t2/
-  (cd t1 && ZCCCFG="$P/lib/config" PATH="$W/native/bin:$PATH" zcc +zxn -subtype=nex -create-app -o hola hola.c -v)
+  (cd t1 && ZCCCFG="$P/lib/config" PATH="$W/native/bin:$PATH" zcc +zxn -subtype=nex -clib=classic -create-app -o hola hola.c -v)
   (cd t2 && ZCCCFG="$(realpath --relative-to=. "$P/lib/config")" TMPDIR=../tmp Z88DK_WASM_DEBUG=1 \
-     node "$P/bin/zcc.js" +zxn -subtype=nex -create-app -o hola hola.c -v)
+     node "$P/bin/zcc.js" +zxn -subtype=nex -clib=classic -create-app -o hola hola.c -v)
   ls -la t1 t2
   cmp t1/hola.nex t2/hola.nex
   echo "IDENTICAL"
