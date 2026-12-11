@@ -29,6 +29,9 @@ wasm)
       # CROSS=1 also drops -rdynamic and the library build.
       ( set +x; while sleep 20; do echo "--- $(date +%T) $(free -m | awk '/Mem/{print $3" MB used"}') $(ps -eo rss,args --sort=-rss | sed -n 2p | awk '{printf "%d MB ", $1/1024; for(i=2;i<=NF;i++) if($i=="-o"||$i=="-c") printf "%s %s ", $i, $(i+1)}')"; done ) &
       mon=$!
+      # z80asm's C++ code throws exceptions in normal use: Emscripten aborts on any throw
+      # unless exception catching is compiled in (and linked: EMCC_CFLAGS covers both).
+      EMCC_CFLAGS="$EMCC_CFLAGS -fexceptions" \
       emmake make -C "src/$d" -j1 CC=emcc CXX=em++ CROSS=1 \
         COMMON_FLAGS="-MMD -Wall -O1 -I. -Isrc -I../common" "$t"
       kill $mon
@@ -41,8 +44,10 @@ wasm)
         ls -la "$w"
       done
       js=$(find "src/$d" -type f -name "$t" ! -name '*.*' | head -1)
-      (node "$js" -h 2>&1 || true) > z80asm-h.txt; head -3 z80asm-h.txt
-      if grep -q "CompileError\|RuntimeError" z80asm-h.txt; then tail -5 z80asm-h.txt; exit 1; fi
+      # it must load (wasm limits) and assemble (exceptions)
+      printf ' ld a,1\n ret\n' > /tmp/z80asm-test.asm
+      node "$js" -mz80n /tmp/z80asm-test.asm
+      ls -la /tmp/z80asm-test.o
     else
       emmake make -C "src/$d" -j2 CC=emcc CXX=em++ "$t"
     fi

@@ -11,6 +11,39 @@
 //    builtins cat, rm, cp, mv, true. Every z88dk tool is run as
 //    `node <bin>/<tool>.js args`, synchronously.
 
+// 3. Windows (NODERAWFS hands POSIX paths straight to node's fs):
+//    - "/dev/null" (zcc measures every string it builds by printing it there) is
+//      the NUL device, and "/tmp/..." (tmpfile()) the Windows temporary folder.
+//    - Deleting a file that is still open only marks it "delete pending" and the
+//      name cannot be created again (zcc: mkstemp(); unlink(); fopen(name, "w")).
+//      So a file is first renamed to a unique name, then deleted; descriptors
+//      still open on it keep working, as on POSIX.
+if (typeof process !== 'undefined' && process.platform === 'win32') (function () {
+  var fs = require('fs'), os = require('os'), path = require('path');
+  var tmp = process.env.TMPDIR || os.tmpdir(), seq = 0;
+  function map(p) {
+    if (typeof p !== 'string') return p;
+    var q = p.replace(/\\/g, '/');
+    if (q === '/dev/null') return '\\\\.\\NUL';
+    if (q === '/tmp') return tmp;
+    if (q.slice(0, 5) === '/tmp/') return path.join(tmp, q.slice(5));
+    return p;
+  }
+  ['openSync', 'statSync', 'lstatSync', 'existsSync', 'accessSync', 'mkdirSync', 'rmdirSync',
+   'readdirSync', 'readlinkSync', 'chmodSync', 'utimesSync', 'truncateSync'].forEach(function (f) {
+    var orig = fs[f];
+    if (orig) fs[f] = function (p) { var a = [].slice.call(arguments); a[0] = map(p); return orig.apply(fs, a); };
+  });
+  var renameSync = fs.renameSync, unlinkSync = fs.unlinkSync;
+  fs.renameSync = function (a, b) { return renameSync.call(fs, map(a), map(b)); };
+  fs.unlinkSync = function (p) {
+    p = map(p);
+    var gone = p + '.' + process.pid + '-' + (++seq) + '.deleted';
+    try { renameSync.call(fs, p, gone); } catch (e) { return unlinkSync.call(fs, p); }
+    return unlinkSync.call(fs, gone);
+  };
+})();
+
 Module['preRun'] = Module['preRun'] || [];
 Module['preRun'].push(function () {
   if (typeof ENV !== 'undefined' && typeof process !== 'undefined') {
@@ -26,6 +59,8 @@ globalThis.__z88dkSystem = function (cmdline) {
 
   // --- tokenise: words, operators (; && < > >> 2> 2>&1) --------------------
   var toks = [], i = 0, s = cmdline;
+  // zcc names its tools by absolute path, unquoted: a folder with spaces would split it
+  s = s.replace(/^\s*[^'"\s][^'"]*?[\\\/]((?:z88dk-[\w.+-]+|sccz80|zcc)(?:\.exe)?)(?=\s|$)/i, '$1');
   while (i < s.length) {
     var c = s[i];
     if (c === ' ' || c === '\t' || c === '\n') { i++; continue; }
@@ -98,7 +133,8 @@ globalThis.__z88dkSystem = function (cmdline) {
       if (fs.existsSync(js)) r = cp.spawnSync(process.execPath, [js].concat(args), { stdio: [stdin, stdout, stderr], env: process.env });
       else r = cp.spawnSync(name, args, { stdio: [stdin, stdout, stderr], env: process.env });
       if (r.error) { process.stderr.write('[system] cannot run ' + name + ': ' + r.error.message + '\n'); return 127; }
-      return r.status === null ? 128 : r.status;
+      if (r.status === null) { process.stderr.write('[system] ' + base + ' killed by ' + r.signal + '\n'); return 128; }
+      return r.status;
     } catch (e) {
       process.stderr.write('[system] ' + e.message + '\n');
       return 1;
