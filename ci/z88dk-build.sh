@@ -15,6 +15,7 @@ wasm)
   cd "$W/wasm"
   make src/config.h
   cp "$W/z88dk-wasm/ti8xk_stub.c" src/appmake/ti8xk.c   # no GMP under Emscripten
+  sed -i 's/^LDFLAGS *+= *-lgmp/# LDFLAGS += -lgmp (specnext-lab: no GMP)/' src/appmake/Makefile
   export EMCC_CFLAGS="-sNODERAWFS=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4MB --pre-js $W/z88dk-wasm/prejs.js -Wno-unused-command-line-argument"
   # only the executables: z80asm's library build runs z80asm itself, which a .js cannot do
   # (the library comes from the official distribution, like the rest of lib/)
