@@ -32,6 +32,17 @@ wasm)
       emmake make -C "src/$d" -j1 CC=emcc CXX=em++ CROSS=1 \
         COMMON_FLAGS="-MMD -Wall -O1 -I. -Isrc -I../common" "$t"
       kill $mon
+      # -O0 (forced by z80asm's Makefile for parse1.c) gives the parser function one wasm
+      # local per temporary: more than V8's limit of 50000. Binaryen merges them.
+      for w in $(find "src/$d" -name '*.wasm' -newer src/config.h); do
+        ls -la "$w"
+        "$(dirname "$(command -v emcc)")/../bin/wasm-opt" --coalesce-locals --reorder-locals -o "$w.opt" "$w"
+        mv "$w.opt" "$w"
+        ls -la "$w"
+      done
+      js=$(find "src/$d" -type f -name "$t" ! -name '*.*' | head -1)
+      (node "$js" -h 2>&1 || true) > z80asm-h.txt; head -3 z80asm-h.txt
+      if grep -q "CompileError\|RuntimeError" z80asm-h.txt; then tail -5 z80asm-h.txt; exit 1; fi
     else
       emmake make -C "src/$d" -j2 CC=emcc CXX=em++ "$t"
     fi
@@ -63,7 +74,7 @@ package)
     cp "$js" "$P/bin/$n.js"
     cp "$w" "$P/bin/$wname"
   done
-  ROOT=$(dirname "$(find "$W/win" -maxdepth 3 -type d -name lib -path '*/lib' | head -1)")
+  ROOT=$(dirname "$(dirname "$(find "$W/win" -maxdepth 4 -type d -path '*/lib/config' | head -1)")")
   cp -r "$ROOT/lib" "$P/lib"
   cp -r "$ROOT/include" "$P/include"
   # the Windows distribution's configs spell paths with backslashes
