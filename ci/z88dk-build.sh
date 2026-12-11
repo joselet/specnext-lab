@@ -27,7 +27,7 @@ wasm)
       # clang at -O3 with debug info on z80asm's huge generated sources exhausts the runner's
       # memory (the step gets killed): -O1, no debug info, one file at a time.
       # CROSS=1 also drops -rdynamic and the library build.
-      ( while sleep 20; do echo "--- $(date +%T) $(free -m | awk '/Mem/{print $3" MB used"}') $(ps -eo rss,args --sort=-rss | sed -n 2p | cut -c1-150)"; done ) &
+      ( set +x; while sleep 20; do echo "--- $(date +%T) $(free -m | awk '/Mem/{print $3" MB used"}') $(ps -eo rss,args --sort=-rss | sed -n 2p | awk '{printf "%d MB ", $1/1024; for(i=2;i<=NF;i++) if($i=="-o"||$i=="-c") printf "%s %s ", $i, $(i+1)}')"; done ) &
       mon=$!
       emmake make -C "src/$d" -j1 CC=emcc CXX=em++ CROSS=1 \
         COMMON_FLAGS="-MMD -Wall -O1 -I. -Isrc -I../common" "$t"
