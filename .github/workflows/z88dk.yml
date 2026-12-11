@@ -30,7 +30,13 @@ jobs:
       - name: Host packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential perl m4 re2c ragel libxml2-dev dos2unix zip unzip
+          sudo apt-get install -y build-essential perl m4 re2c ragel libxml2-dev dos2unix zip unzip cpanminus
+          for p in libmodern-perl-perl libyaml-perl libtemplate-perl libdata-hexdump-perl libcapture-tiny-perl \
+                   libpath-tiny-perl libtext-table-perl libtest-differences-perl libobject-tiny-perl \
+                   libfile-slurp-perl libclone-perl libregexp-common-perl libarray-utils-perl libtext-diff-perl \
+                   libdata-printer-perl libcpanel-json-xs-perl liblist-moreutils-perl; do
+            sudo apt-get install -y "$p" || echo "no package $p"
+          done
 
       - name: Sources and prebuilt libraries
         run: |

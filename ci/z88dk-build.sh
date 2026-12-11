@@ -13,13 +13,24 @@ native)
 
 wasm)
   cd "$W/wasm"
+  make src/config.h
   export EMCC_CFLAGS="-sNODERAWFS=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4MB --pre-js $W/z88dk-wasm/prejs.js -Wno-unused-command-line-argument"
-  emmake make -j"$(nproc)" CC=emcc CXX=em++ $TOOLS
-  # zcc again, linked with our system()
+  # only the executables: z80asm's library build runs z80asm itself, which a .js cannot do
+  # (the library comes from the official distribution, like the rest of lib/)
+  for pair in appmake:z88dk-appmake copt:z88dk-copt ucpp:z88dk-ucpp sccz80:z88dk-sccz80 \
+              z80asm:z88dk-z80asm zpragma:z88dk-zpragma; do
+    d=${pair%%:*}; t=${pair##*:}
+    emmake make -C "src/$d" -j"$(nproc)" CC=emcc CXX=em++ "$t"
+  done
+  emmake make -C src/zcc -j"$(nproc)" CC=emcc CXX=em++ zcc.o
+  emmake make -C src/copt -j"$(nproc)" CC=emcc CXX=em++ regex/regcomp.o regex/regerror.o regex/regexec.o regex/regfree.o || true
+  emmake make -C src/common -j"$(nproc)" CC=emcc CXX=em++ dirname.o option.o || true
+  # zcc linked with our system()
+  mkdir -p bin
   emcc -O2 -o bin/zcc src/zcc/zcc.o src/copt/regex/regcomp.o src/copt/regex/regerror.o \
     src/copt/regex/regexec.o src/copt/regex/regfree.o src/common/dirname.o src/common/option.o \
     "$W/z88dk-wasm/system.c"
-  ls -la bin
+  find src bin -name '*.wasm' -newer src/config.h
   ;;
 
 package)
@@ -27,11 +38,11 @@ package)
   rm -rf "$P"; mkdir -p "$P/bin"
   for t in $TOOLS; do
     n=$(basename "$t")
-    js="$W/wasm/bin/$n"
-    test -f "$js" || { echo "missing $js"; exit 1; }
+    if [ -f "$W/wasm/bin/$n" ]; then js="$W/wasm/bin/$n"; else js=$(find "$W/wasm/src" -type f -name "$n" | head -1); fi
+    test -f "$js" || { echo "missing $n"; exit 1; }
     # the .wasm the JS loads (its name can differ from the installed tool's)
     wname=$(grep -o '[A-Za-z0-9_.+-]*\.wasm' "$js" | head -1)
-    if [ -f "$W/wasm/bin/$wname" ]; then w="$W/wasm/bin/$wname"; else w=$(find "$W/wasm/src" -name "$wname" | head -1); fi
+    w="$(dirname "$js")/$wname"
     test -f "$w" || { echo "missing $wname for $n"; exit 1; }
     echo "$n.js -> $wname"
     cp "$js" "$P/bin/$n.js"
