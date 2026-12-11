@@ -1,0 +1,104 @@
+name: z88dk-wasm
+
+# Builds the z88dk tools zcc needs for +zxn with the sccz80 compiler as
+# WebAssembly for Node, checks that they produce the same .nex as the native
+# tools, and publishes them (with z88dk's lib/ and include/) as a release.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'z88dk-wasm/**'
+      - 'ci/**'
+      - 'tests/**'
+      - '.github/workflows/z88dk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  Z88DK_VERSION: '2.5'
+  EMSDK_VERSION: '4.0.10'
+
+jobs:
+  z88dk-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Swap (clang needs >16 GB for z80asm's generated parser under Emscripten)
+        run: |
+          df -h / /mnt; free -m
+          sudo swapoff -a || true
+          sudo fallocate -l 40G /mnt/swapfile && sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          free -m
+
+      - name: Host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential perl m4 re2c ragel libxml2-dev dos2unix zip unzip cpanminus
+          for p in libmodern-perl-perl libyaml-perl libtemplate-perl libdata-hexdump-perl libcapture-tiny-perl \
+                   libpath-tiny-perl libtext-table-perl libtest-differences-perl libobject-tiny-perl \
+                   libfile-slurp-perl libclone-perl libregexp-common-perl libarray-utils-perl libtext-diff-perl \
+                   libdata-printer-perl libcpanel-json-xs-perl liblist-moreutils-perl; do
+            sudo apt-get install -y "$p" || echo "no package $p"
+          done
+
+      - name: Sources and prebuilt libraries
+        run: |
+          set -e
+          curl -sSfL -o src.tgz "https://github.com/z88dk/z88dk/releases/download/v${Z88DK_VERSION}/z88dk-src-${Z88DK_VERSION}.tgz"
+          curl -sSfL -o win.zip "https://github.com/z88dk/z88dk/releases/download/v${Z88DK_VERSION}/z88dk-win32-${Z88DK_VERSION}.zip"
+          mkdir native wasm win
+          tar xzf src.tgz -C native --strip-components=1
+          tar xzf src.tgz -C wasm --strip-components=1
+          unzip -q win.zip -d win
+          ls native | head -30
+          ls win; ls win/* | head
+
+      - name: Native tools (reference)
+        run: bash ci/run.sh "native build" bash ci/z88dk-build.sh native
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+
+      # z80asm's generated parser takes ~1 h and >16 GB to compile under Emscripten: keep it
+      - name: Cache z80asm parser object (WebAssembly)
+        uses: actions/cache@v5
+        with:
+          path: wasm/src/z80asm/src/c/parse1.o
+          key: z80asm-parse1-wasm-${{ env.Z88DK_VERSION }}-emsdk-${{ env.EMSDK_VERSION }}-O0
+
+      - name: Make the cached object newer than its sources
+        run: test -f wasm/src/z80asm/src/c/parse1.o && touch wasm/src/z80asm/src/c/parse1.o || true
+
+      - name: WebAssembly tools
+        run: bash ci/run.sh "wasm build" bash ci/z88dk-build.sh wasm
+
+      - name: Package
+        run: bash ci/run.sh "package" bash ci/z88dk-build.sh package
+
+      # published even when this fails (as a pre-release), so the tools can be debugged locally
+      - name: Check that the WebAssembly tools give the same .nex as the native ones
+        id: check
+        continue-on-error: true
+        run: bash ci/run.sh "nex check" bash ci/z88dk-build.sh check
+
+      - name: Zip
+        run: cd out && zip -qr z88dk-wasm.zip z88dk-wasm && ls -la
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: z88dk-wasm-${{ github.run_number }}
+          name: z88dk ${{ env.Z88DK_VERSION }} WebAssembly ${{ github.run_number }}
+          files: out/z88dk-wasm.zip
+          make_latest: false
+          prerelease: ${{ steps.check.outcome != 'success' }}
+
+      - name: Fail if the check failed
+        if: steps.check.outcome != 'success'
+        run: exit 1
