@@ -27,6 +27,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Swap (clang needs >16 GB for z80asm's generated parser under Emscripten)
+        run: |
+          df -h / /mnt; free -m
+          sudo swapoff -a || true
+          sudo fallocate -l 40G /mnt/swapfile && sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          free -m
+
       - name: Host packages
         run: |
           sudo apt-get update
