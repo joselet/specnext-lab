@@ -9,7 +9,10 @@ log=$(mktemp)
 "$@" 2>&1 | tee "$log"
 rc=${PIPESTATUS[0]}
 if [ "$rc" -ne 0 ]; then
-  msg=$(grep -v '^\s*$' "$log" | tail -c 6000 | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
+  # error lines first, then the end of the log; GitHub truncates long annotations
+  summary=$( { grep -E -i "error|undefined|\*\*\*|cannot|not found|no such" "$log" | grep -v -i "warning" | tail -n 25 | cut -c1-300;
+               echo "----- end of log -----"; grep -v '^\s*$' "$log" | tail -n 12 | cut -c1-300; } | tail -c 3800)
+  msg=$(printf '%s\n' "$summary" | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
   echo "::error title=${title} (exit ${rc})::${msg}"
 fi
 rm -f "$log"
