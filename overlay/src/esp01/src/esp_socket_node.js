@@ -284,3 +284,14 @@ parentPort.on('message', ({ msg, payload }) => {
 
   return { call: call };
 })();
+
+// specnext-lab: let the node build see the host's JNEXT_* variables (for
+// example JNEXT_CONFIG_DIR, where the SD card is provisioned). Emscripten
+// otherwise gives the module a synthetic environment.
+if (typeof Module !== 'undefined' && typeof process !== 'undefined') {
+  Module['preRun'] = Module['preRun'] || [];
+  Module['preRun'].push(function () {
+    if (typeof ENV === 'undefined') return;
+    for (var k in process.env) if (k.indexOf('JNEXT_') === 0) ENV[k] = process.env[k];
+  });
+}
