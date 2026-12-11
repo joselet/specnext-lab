@@ -1,0 +1,117 @@
+name: z88dk-wasm
+
+# Builds the z88dk tools zcc needs for +zxn with the sccz80 compiler as
+# WebAssembly for Node, checks that they produce the same .nex as the native
+# tools, and publishes them (with z88dk's lib/ and include/) as a release.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'z88dk-wasm/**'
+      - 'tests/**'
+      - '.github/workflows/z88dk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  Z88DK_VERSION: '2.5'
+  EMSDK_VERSION: '4.0.10'
+  TOOLS: bin/zcc bin/z88dk-ucpp bin/z88dk-sccz80 bin/z88dk-copt bin/z88dk-z80asm bin/z88dk-appmake bin/z88dk-zpragma
+
+jobs:
+  z88dk-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential perl m4 re2c ragel libxml2-dev dos2unix zip unzip
+
+      - name: Sources and prebuilt libraries
+        run: |
+          curl -sSfL -o src.tgz "https://github.com/z88dk/z88dk/releases/download/v${Z88DK_VERSION}/z88dk-src-${Z88DK_VERSION}.tgz"
+          curl -sSfL -o win.zip "https://github.com/z88dk/z88dk/releases/download/v${Z88DK_VERSION}/z88dk-win32-${Z88DK_VERSION}.zip"
+          mkdir native wasm win
+          tar xzf src.tgz -C native --strip-components=1
+          tar xzf src.tgz -C wasm --strip-components=1
+          unzip -q win.zip -d win
+          ls native | head -30
+          ls win; ls win/* | head
+
+      - name: Native tools (reference)
+        working-directory: native
+        run: |
+          make -j"$(nproc)" $TOOLS
+          ls -la bin
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+
+      - name: WebAssembly tools
+        working-directory: wasm
+        run: |
+          set -x
+          PRE="$GITHUB_WORKSPACE/z88dk-wasm/prejs.js"
+          export EMCC_CFLAGS="-sNODERAWFS=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4MB --pre-js $PRE -Wno-unused-command-line-argument"
+          emmake make -j"$(nproc)" CC=emcc CXX=em++ $TOOLS || true
+          # zcc again, linked with our system()
+          emcc -O2 -o bin/zcc src/zcc/*.o src/copt/regex/regcomp.o src/copt/regex/regerror.o \
+            src/copt/regex/regexec.o src/copt/regex/regfree.o src/common/dirname.o src/common/option.o \
+            "$GITHUB_WORKSPACE/z88dk-wasm/system.c"
+          ls -la bin
+          find . -name '*.wasm' | head -30
+
+      - name: Package
+        run: |
+          set -x
+          P=out/z88dk-wasm
+          mkdir -p $P/bin
+          for t in $TOOLS; do
+            n=$(basename $t)
+            js="wasm/bin/$n"
+            test -f "$js" || { echo "missing $js"; exit 1; }
+            # the .wasm the JS loads (its name can differ from the installed tool's)
+            wname=$(grep -o '[A-Za-z0-9_.+-]*\.wasm' "$js" | head -1)
+            if [ -f "wasm/bin/$wname" ]; then w="wasm/bin/$wname"; else w=$(find wasm/src -name "$wname" | head -1); fi
+            test -f "$w" || { echo "missing $wname for $n"; exit 1; }
+            echo "$n.js -> $wname"
+            cp "$js" "$P/bin/$n.js"
+            cp "$w" "$P/bin/$wname"
+          done
+          ROOT=$(ls -d win/*/ | head -1)
+          cp -r "$ROOT/lib" "$P/lib"
+          cp -r "$ROOT/include" "$P/include"
+          cp native/LICENSE* "$P/" 2>/dev/null || true
+          du -sh $P $P/*
+
+      - name: Check that the WebAssembly tools give the same .nex as the native ones
+        run: |
+          set -x
+          P="$GITHUB_WORKSPACE/out/z88dk-wasm"
+          mkdir -p t1 t2 tmp
+          cp tests/hola.c t1/ ; cp tests/hola.c t2/
+          # native, with the same lib/ and include/
+          export ZCCCFG="$P/lib/config"
+          (cd t1 && PATH="$GITHUB_WORKSPACE/native/bin:$PATH" zcc +zxn -subtype=nex -create-app -o hola hola.c -v)
+          # WebAssembly, relative paths as on the lab machine
+          (cd t2 && ZCCCFG="$(realpath --relative-to=. "$P/lib/config")" TMPDIR=../tmp Z88DK_WASM_DEBUG=1 \
+            node "$P/bin/zcc.js" +zxn -subtype=nex -create-app -o hola hola.c -v)
+          ls -la t1 t2
+          cmp t1/hola.nex t2/hola.nex && echo "IDENTICAL"
+
+      - name: Zip
+        run: cd out && zip -qr z88dk-wasm.zip z88dk-wasm && ls -la
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: z88dk-wasm-${{ github.run_number }}
+          name: z88dk ${{ env.Z88DK_VERSION }} WebAssembly ${{ github.run_number }}
+          files: out/z88dk-wasm.zip
+          make_latest: false

@@ -1,0 +1,117 @@
+// specnext-lab: support code for z88dk tools built with Emscripten for Node
+// (-sNODERAWFS=1 -sENVIRONMENT=node). Linked into every tool with --pre-js.
+//
+// 1. The host environment (ZCCCFG, TMPDIR, ...) is copied into the module's
+//    environment, which Emscripten otherwise synthesises.
+// 2. globalThis.__z88dkSystem implements system() for zcc (see system.c):
+//    zcc builds POSIX shell command lines ("tool args < in > out", "cat a >> b").
+//    There is no shell here (and a native one may be blocked), so this is a
+//    tiny interpreter for exactly that subset: words with '...' / "..." / \
+//    quoting, the redirections < > >> 2> 2>&1, sequences with ; and &&, and the
+//    builtins cat, rm, cp, mv, true. Every z88dk tool is run as
+//    `node <bin>/<tool>.js args`, synchronously.
+
+Module['preRun'] = Module['preRun'] || [];
+Module['preRun'].push(function () {
+  if (typeof ENV !== 'undefined' && typeof process !== 'undefined') {
+    for (var k in process.env) ENV[k] = process.env[k];
+  }
+});
+
+globalThis.__z88dkSystem = function (cmdline) {
+  var cp = require('child_process'), fs = require('fs'), path = require('path');
+  var binDir = process.env.Z88DK_WASM_BIN || __dirname;
+  var debug = !!process.env.Z88DK_WASM_DEBUG;
+  if (debug) process.stderr.write('[system] ' + cmdline + '\n');
+
+  // --- tokenise: words, operators (; && < > >> 2> 2>&1) --------------------
+  var toks = [], i = 0, s = cmdline;
+  while (i < s.length) {
+    var c = s[i];
+    if (c === ' ' || c === '\t' || c === '\n') { i++; continue; }
+    if (c === ';') { toks.push({ op: ';' }); i++; continue; }
+    if (s.startsWith('&&', i)) { toks.push({ op: '&&' }); i += 2; continue; }
+    if (s.startsWith('2>&1', i)) { toks.push({ op: '2>&1' }); i += 4; continue; }
+    if (s.startsWith('2>', i)) { toks.push({ op: '2>' }); i += 2; continue; }
+    if (s.startsWith('>>', i)) { toks.push({ op: '>>' }); i += 2; continue; }
+    if (c === '>' || c === '<') { toks.push({ op: c }); i++; continue; }
+    var w = '', any = false;
+    while (i < s.length && ' \t\n;<>'.indexOf(s[i]) < 0 && !s.startsWith('&&', i)) {
+      var d = s[i];
+      if (d === "'") { var e = s.indexOf("'", i + 1); if (e < 0) e = s.length; w += s.slice(i + 1, e); i = e + 1; any = true; }
+      else if (d === '"') {
+        i++;
+        while (i < s.length && s[i] !== '"') {
+          if (s[i] === '\\' && i + 1 < s.length && '"\\$`'.indexOf(s[i + 1]) >= 0) { w += s[i + 1]; i += 2; }
+          else { w += s[i]; i++; }
+        }
+        i++; any = true;
+      }
+      else if (d === '\\' && i + 1 < s.length) { w += s[i + 1]; i += 2; any = true; }
+      else if (d === '2' && s.startsWith('2>', i) && w === '' && !any) break;
+      else { w += d; i++; any = true; }
+    }
+    if (any) toks.push({ w: w });
+  }
+
+  // --- split into commands -----------------------------------------------
+  var cmds = [], cur = { argv: [], in: null, out: null, append: false, err: null, errToOut: false, sep: null };
+  for (var t = 0; t < toks.length; t++) {
+    var k = toks[t];
+    if (k.w !== undefined) { cur.argv.push(k.w); continue; }
+    if (k.op === ';' || k.op === '&&') { cur.sep = k.op; cmds.push(cur); cur = { argv: [], in: null, out: null, append: false, err: null, errToOut: false, sep: null }; continue; }
+    var target = toks[t + 1] && toks[t + 1].w;
+    if (k.op === '<') { cur.in = target; t++; }
+    else if (k.op === '>') { cur.out = target; cur.append = false; t++; }
+    else if (k.op === '>>') { cur.out = target; cur.append = true; t++; }
+    else if (k.op === '2>') { cur.err = target; t++; }
+    else if (k.op === '2>&1') { cur.errToOut = true; }
+  }
+  cmds.push(cur);
+
+  function isNull(f) { return f === '/dev/null' || f === 'nul' || f === 'NUL'; }
+  function openFd(f, mode) { return isNull(f) ? 'ignore' : fs.openSync(f, mode); }
+
+  function runOne(c) {
+    if (!c.argv.length) return 0;
+    var fds = [];
+    var stdin = c.in ? openFd(c.in, 'r') : 'inherit';
+    var stdout = c.out ? openFd(c.out, c.append ? 'a' : 'w') : 'inherit';
+    var stderr = c.errToOut ? stdout : (c.err ? openFd(c.err, 'w') : 'inherit');
+    [stdin, stdout, stderr].forEach(function (x) { if (typeof x === 'number' && fds.indexOf(x) < 0) fds.push(x); });
+    try {
+      var name = c.argv[0], base = path.basename(name).replace(/\.exe$/i, ''), args = c.argv.slice(1);
+      var outFd = typeof stdout === 'number' ? stdout : (stdout === 'ignore' ? -1 : 1);
+      function write(buf) { if (outFd >= 0) fs.writeSync(outFd, buf); }
+      // builtins
+      if (base === 'cat' || base === 'type') {
+        if (!args.length && typeof stdin === 'number') { write(fs.readFileSync(stdin)); return 0; }
+        args.forEach(function (f) { write(fs.readFileSync(f)); });
+        return 0;
+      }
+      if (base === 'rm' || base === 'del') { args.filter(function (a) { return a[0] !== '-'; }).forEach(function (f) { try { fs.rmSync(f, { recursive: true, force: true }); } catch (e) {} }); return 0; }
+      if (base === 'cp' || base === 'copy') { var a = args.filter(function (x) { return x[0] !== '-'; }); fs.copyFileSync(a[0], a[1]); return 0; }
+      if (base === 'mv' || base === 'move') { var b = args.filter(function (x) { return x[0] !== '-'; }); fs.renameSync(b[0], b[1]); return 0; }
+      if (base === 'true') return 0;
+      var js = path.join(binDir, base + '.js');
+      var r;
+      if (fs.existsSync(js)) r = cp.spawnSync(process.execPath, [js].concat(args), { stdio: [stdin, stdout, stderr], env: process.env });
+      else r = cp.spawnSync(name, args, { stdio: [stdin, stdout, stderr], env: process.env });
+      if (r.error) { process.stderr.write('[system] cannot run ' + name + ': ' + r.error.message + '\n'); return 127; }
+      return r.status === null ? 128 : r.status;
+    } catch (e) {
+      process.stderr.write('[system] ' + e.message + '\n');
+      return 1;
+    } finally {
+      fds.forEach(function (fd) { try { fs.closeSync(fd); } catch (e) {} });
+    }
+  }
+
+  var status = 0;
+  for (var n = 0; n < cmds.length; n++) {
+    if (n > 0 && cmds[n - 1].sep === '&&' && status !== 0) break;
+    status = runOne(cmds[n]);
+  }
+  if (debug) process.stderr.write('[system] -> ' + status + '\n');
+  return status;
+};
