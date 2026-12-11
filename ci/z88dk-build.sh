@@ -19,7 +19,7 @@ wasm)
   export EMCC_CFLAGS="-sNODERAWFS=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4MB --pre-js $W/z88dk-wasm/prejs.js -Wno-unused-command-line-argument"
   # only the executables: z80asm's library build runs z80asm itself, which a .js cannot do
   # (the library comes from the official distribution, like the rest of lib/)
-  for pair in appmake:z88dk-appmake copt:z88dk-copt ucpp:z88dk-ucpp sccz80:z88dk-sccz80 \
+  for pair in appmake:z88dk-appmake copt:z88dk-copt ucpp:z88dk-ucpp sccz80:sccz80 \
               z80asm:z88dk-z80asm zpragma:z88dk-zpragma; do
     d=${pair%%:*}; t=${pair##*:}
     emmake make -C "src/$d" -j"$(nproc)" CC=emcc CXX=em++ "$t"
@@ -40,7 +40,8 @@ package)
   rm -rf "$P"; mkdir -p "$P/bin"
   for t in $TOOLS; do
     n=$(basename "$t")
-    if [ -f "$W/wasm/bin/$n" ]; then js="$W/wasm/bin/$n"; else js=$(find "$W/wasm/src" -type f -name "$n" | head -1); fi
+    if [ -f "$W/wasm/bin/$n" ]; then js="$W/wasm/bin/$n"
+    else js=$(find "$W/wasm/src" -type f \( -name "$n" -o -name "${n#z88dk-}" \) ! -name '*.*' | head -1); fi
     test -f "$js" || { echo "missing $n"; exit 1; }
     # the .wasm the JS loads (its name can differ from the installed tool's)
     wname=$(grep -o '[A-Za-z0-9_.+-]*\.wasm' "$js" | head -1)
