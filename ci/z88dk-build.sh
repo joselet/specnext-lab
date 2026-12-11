@@ -23,7 +23,18 @@ wasm)
               z80asm:z88dk-z80asm zpragma:z88dk-zpragma; do
     d=${pair%%:*}; t=${pair##*:}
     echo "=== $(date +%T) building $t in src/$d"; free -m | head -2
-    emmake make -C "src/$d" -j2 CC=emcc CXX=em++ "$t"
+    if [ "$d" = z80asm ]; then
+      # clang at -O3 with debug info on z80asm's huge generated sources exhausts the runner's
+      # memory (the step gets killed): -O1, no debug info, one file at a time.
+      # CROSS=1 also drops -rdynamic and the library build.
+      ( while sleep 20; do echo "--- $(date +%T) $(free -m | awk '/Mem/{print $3" MB used"}') $(ps -eo rss,args --sort=-rss | sed -n 2p | cut -c1-150)"; done ) &
+      mon=$!
+      emmake make -C "src/$d" -j1 CC=emcc CXX=em++ CROSS=1 \
+        COMMON_FLAGS="-MMD -Wall -O1 -I. -Isrc -I../common" "$t"
+      kill $mon
+    else
+      emmake make -C "src/$d" -j2 CC=emcc CXX=em++ "$t"
+    fi
   done
   emmake make -C src/zcc -j2 CC=emcc CXX=em++ zcc.o
   emmake make -C src/copt -j"$(nproc)" CC=emcc CXX=em++ regex/regcomp.o regex/regerror.o regex/regexec.o regex/regfree.o || true
