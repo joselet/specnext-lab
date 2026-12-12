@@ -14,6 +14,7 @@
 // 3. Windows (NODERAWFS hands POSIX paths straight to node's fs):
 //    - "/dev/null" (zcc measures every string it builds by printing it there) is
 //      the NUL device, and "/tmp/..." (tmpfile()) the Windows temporary folder.
+//    - The current directory is /C:/... for the program (see getcwd below).
 //    - Deleting a file that is still open only marks it "delete pending" and the
 //      name cannot be created again (zcc: mkstemp(); unlink(); fopen(name, "w")).
 //      So a file is first renamed to a unique name, then deleted; descriptors
@@ -27,15 +28,25 @@ if (typeof process !== 'undefined' && process.platform === 'win32') (function ()
     if (q === '/dev/null') return '\\\\.\\NUL';
     if (q === '/tmp') return tmp;
     if (q.slice(0, 5) === '/tmp/') return path.join(tmp, q.slice(5));
+    if (/^\/[A-Za-z]:(\/|$)/.test(q)) return q.slice(1);   // getcwd() form, see below
     return p;
   }
   ['openSync', 'statSync', 'lstatSync', 'existsSync', 'accessSync', 'mkdirSync', 'rmdirSync',
-   'readdirSync', 'readlinkSync', 'chmodSync', 'utimesSync', 'truncateSync'].forEach(function (f) {
+   'readdirSync', 'readlinkSync', 'chmodSync', 'utimesSync', 'truncateSync', 'readFileSync',
+   'writeFileSync', 'realpathSync'].forEach(function (f) {
     var orig = fs[f];
     if (orig) fs[f] = function (p) { var a = [].slice.call(arguments); a[0] = map(p); return orig.apply(fs, a); };
   });
   var renameSync = fs.renameSync, unlinkSync = fs.unlinkSync;
   fs.renameSync = function (a, b) { return renameSync.call(fs, map(a), map(b)); };
+  var chdir = process.chdir;
+  process.chdir = function (d) { return chdir.call(process, map(d)); };
+  // getcwd() must start with '/' (musl returns ENOENT otherwise, and C++
+  // std::filesystem::current_path() throws): C:\x\y is given as /C:/x/y.
+  Module['preRun'] = Module['preRun'] || [];
+  Module['preRun'].push(function () {
+    if (typeof FS !== 'undefined') FS.cwd = function () { return '/' + process.cwd().replace(/\\/g, '/'); };
+  });
   fs.unlinkSync = function (p) {
     p = map(p);
     var gone = p + '.' + process.pid + '-' + (++seq) + '.deleted';
