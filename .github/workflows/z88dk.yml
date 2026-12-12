@@ -81,6 +81,11 @@ jobs:
       - name: Package
         run: bash ci/run.sh "package" bash ci/z88dk-build.sh package
 
+      # the lab runs the tools with Node 20 (the laptop's); z80asm crashes (SIGTRAP) under Node 24
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
       # published even when this fails (as a pre-release), so the tools can be debugged locally
       - name: Check that the WebAssembly tools give the same .nex as the native ones
         id: check
