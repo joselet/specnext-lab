@@ -1,7 +1,7 @@
 diff -ruN orig/CMakeLists.txt mod/CMakeLists.txt
 --- a/CMakeLists.txt	2026-12-11 09:58:24.730270800 +0100
-+++ b/CMakeLists.txt	2026-12-11 10:00:12.987782300 +0100
-@@ -517,6 +517,11 @@
++++ b/CMakeLists.txt	2026-12-12 09:28:31.543529700 +0100
+@@ -517,6 +517,16 @@
  # reach.
  if(EMSCRIPTEN)
      target_link_options(jnext PRIVATE -sNODERAWFS=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1)
@@ -10,6 +10,11 @@ diff -ruN orig/CMakeLists.txt mod/CMakeLists.txt
 +        "SHELL:--pre-js ${CMAKE_SOURCE_DIR}/src/esp01/src/esp_socket_node.js")
 +    set_property(TARGET jnext APPEND PROPERTY LINK_DEPENDS
 +        ${CMAKE_SOURCE_DIR}/src/esp01/src/esp_socket_node.js)
++    # specnext-lab: live mode (JNEXT_LIVE=<port>): screen, sound and keys in a web page.
++    target_link_options(jnext PRIVATE
++        "SHELL:--pre-js ${CMAKE_SOURCE_DIR}/src/platform/live_node.js")
++    set_property(TARGET jnext APPEND PROPERTY LINK_DEPENDS
++        ${CMAKE_SOURCE_DIR}/src/platform/live_node.js)
  endif()
  
  # GH #308 -- stack-frame gate. No production function may need a frame over
@@ -147,3 +152,83 @@ diff -ruN orig/src/esp01/src/esp_socket_posix.cpp mod/src/esp01/src/esp_socket_p
  
 -#endif  // !_WIN32
 +#endif  // !_WIN32 && !__EMSCRIPTEN__
+diff -ruN orig/src/platform/headless_app.cpp mod/src/platform/headless_app.cpp
+--- a/src/platform/headless_app.cpp	2026-12-12 09:28:10.796766100 +0100
++++ b/src/platform/headless_app.cpp	2026-12-12 09:28:31.539036600 +0100
+@@ -25,6 +25,66 @@
+ #include <new>
+ #include <sched.h>
+ 
++#ifdef __EMSCRIPTEN__
++// specnext-lab: LIVE MODE of the node build. With JNEXT_LIVE=<port> in the
++// environment, src/platform/live_node.js (a --pre-js) serves a web page on
++// 127.0.0.1:<port> that shows the screen, plays the sound and sends the keys.
++// Here, after every frame: hand it the framebuffer (only when it changed) and
++// the new audio samples, apply the keys it queued, and wait out the rest of
++// the frame so the machine runs in real time (headless otherwise runs flat out).
++#include <emscripten.h>
++#include <SDL3/SDL.h>
++#include "audio/mixer.h"
++
++EM_JS(int, jn_live_active, (), {
++    return (globalThis.JNextLive && globalThis.JNextLive.active()) ? 1 : 0;
++});
++EM_JS(void, jn_live_frame, (const uint32_t* fb, int w, int h, int fresh,
++                            const int16_t* snd, int pairs, double period_ms), {
++    globalThis.JNextLive.frame(HEAPU8, fb, w, h, fresh, snd, pairs, period_ms);
++});
++// Next queued key event, (scancode << 1) | down, or -1; jn_live_unkey puts it back.
++EM_JS(int, jn_live_key, (), { return globalThis.JNextLive.nextKey(); });
++EM_JS(void, jn_live_unkey, (), { globalThis.JNextLive.unKey(); });
++
++namespace {
++struct LiveMode {
++    bool checked = false;
++    bool on = false;
++    uint64_t generation = 0;
++    std::vector<int16_t> sound;
++    int hold[512] = {};   // frames a pressed key must still be held (a tap lasts >= 2 frames)
++};
++LiveMode g_live;
++
++void live_after_frame(Emulator& emu) {
++    if (!g_live.checked) {
++        g_live.checked = true;
++        g_live.on = jn_live_active() != 0;
++        if (g_live.on) g_live.sound.resize(2 * Mixer::RING_BUFFER_SIZE);
++    }
++    if (!g_live.on) return;
++
++    for (int& h : g_live.hold) if (h > 0) --h;
++    for (int ev; (ev = jn_live_key()) >= 0;) {
++        const int sc = ev >> 1;
++        const bool down = (ev & 1) != 0;
++        if (sc <= 0 || sc >= 512) continue;
++        if (!down && g_live.hold[sc] > 0) { jn_live_unkey(); break; }   // too short: next frame
++        emu.keyboard().set_key(static_cast<SDL_Scancode>(sc), down);
++        if (down) g_live.hold[sc] = 2;
++    }
++
++    const uint64_t gen = emu.framebuffer_generation();
++    const int fresh = gen != g_live.generation ? 1 : 0;
++    g_live.generation = gen;
++    const int pairs = emu.mixer().read_samples(g_live.sound.data(), Mixer::RING_BUFFER_SIZE);
++    jn_live_frame(emu.get_framebuffer(), emu.get_framebuffer_width(), emu.get_framebuffer_height(),
++                  fresh, g_live.sound.data(), pairs, emu.frame_period_ms());
++}
++}  // namespace
++#endif
++
+ // Build type baked in by src/platform/CMakeLists.txt (Task 27 T1) so the
+ // BENCH line can state which optimisation level produced the numbers.
+ #ifndef JNEXT_BUILD_TYPE
+@@ -863,6 +923,9 @@
+         }
+ 
+         emulator_.run_frame();
++#ifdef __EMSCRIPTEN__
++        live_after_frame(emulator_);   // specnext-lab live mode (no-op without JNEXT_LIVE)
++#endif
+ 
+         if (g46b_memdump_frame >= 0 && g46b_frame_no == g46b_memdump_frame) {
+             std::FILE* mf = std::fopen(g46b_memdump_path.c_str(), "w");
